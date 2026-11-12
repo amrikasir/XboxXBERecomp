@@ -39,7 +39,7 @@ names = {}
 mapping = root / cfg['xbe']['out'] / 'x86_func_mapping.cpp'
 if mapping.exists():
     for a in re.findall(r'\{0x([0-9A-F]+)u, sub_', mapping.read_text()):
-        names[int(a, 16)] = 'sub_%08X' % int(a, 16)
+        names[int(a, 16)] = f"sub_{int(a, 16):08X}"
 for va, name in cfg['functions'].items():
     names[int(va, 0)] = name.replace('::', '_')
 for name, va in cfg['symbols'].items():
@@ -127,7 +127,7 @@ phdr = struct.pack(
 # 3. Section Headers (5 sections: NULL, .text, .symtab, .strtab, .shstrtab)
 shndx_null = struct.pack('<IIIIIIII', 0, 0, 0, 0, 0, 0, 0, 0)
 shndx_text = struct.pack(
-    '<IIIIIIII',
+    '<10I',
     1,              # sh_name (.text)
     1,              # sh_type: SHT_PROGBITS
     6,              # sh_flags: SHF_ALLOC | SHF_EXECINSTR
@@ -137,7 +137,7 @@ shndx_text = struct.pack(
     0, 0, 0x10, 0
 )
 shndx_symtab = struct.pack(
-    '<IIIIIIII',
+    '<10I',
     7,              # sh_name (.symtab)
     2,              # sh_type: SHT_SYMTAB
     0,              # sh_flags
@@ -150,7 +150,7 @@ shndx_symtab = struct.pack(
     16              # sh_entsize (16 bytes per ELF32_Sym)
 )
 shndx_strtab = struct.pack(
-    '<IIIIIIII',
+    '<10I',
     15,             # sh_name (.strtab)
     3,              # sh_type: SHT_STRTAB
     0,              # sh_flags
@@ -160,7 +160,7 @@ shndx_strtab = struct.pack(
     0, 0, 1, 0
 )
 shndx_shstrtab = struct.pack(
-    '<IIIIIIII',
+    '<10I',
     23,             # sh_name (.shstrtab)
     3,              # sh_type: SHT_STRTAB
     0,              # sh_flags
