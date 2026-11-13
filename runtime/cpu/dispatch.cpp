@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -5,6 +6,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
+
+#include <csignal>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -20,9 +26,11 @@
 #include "kernel/kernel.h"
 #include "xdk/hle.h"
 
+#ifdef _WIN32
 #include <intrin.h>
 
 // the C runtime functions the game code DLL calls, passed on to the DLLs that have them
+// (on Linux the game code's shared object gets these from libc and libm through the dynamic linker)
 #pragma comment(linker, "/EXPORT:memcpy=vcruntime140.memcpy")
 #pragma comment(linker, "/EXPORT:memmove=vcruntime140.memmove")
 #pragma comment(linker, "/EXPORT:memset=vcruntime140.memset")
@@ -40,6 +48,7 @@
 #pragma comment(linker, "/EXPORT:exp2=ucrtbase.exp2")
 #pragma comment(linker, "/EXPORT:ldexp=ucrtbase.ldexp")
 #pragma comment(linker, "/EXPORT:frexp=ucrtbase.frexp")
+#endif
 
 namespace {
 
@@ -67,16 +76,27 @@ namespace dispatch {
 
 // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
 bool Load(const std::filesystem::path& dll) {
+#ifdef _WIN32
     HMODULE m = LoadLibraryW(dll.c_str());
     if (!m) return false;
-    g_mappings = reinterpret_cast<const X86FuncMapping*>(GetProcAddress(m, "X86FuncMappings"));
-    g_continuations = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86Continuations"));
-    auto* lo = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeBase"));
-    auto* hi = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeEnd"));
-    auto* entry = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86EntryPoint"));
+    auto sym = [m](const char* name) { return reinterpret_cast<const void*>(GetProcAddress(m, name)); };
+#else
+    // the shared object's own imports (the x86_* runtime) resolve against this executable, linked with -rdynamic
+    void* m = dlopen(dll.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!m) {
+        LOGE("dispatch: cannot load %s: %s", dll.string().c_str(), dlerror());
+        return false;
+    }
+    auto sym = [m](const char* name) { return static_cast<const void*>(dlsym(m, name)); };
+#endif
+    g_mappings = static_cast<const X86FuncMapping*>(sym("X86FuncMappings"));
+    g_continuations = static_cast<const uint32_t*>(sym("X86Continuations"));
+    auto* lo = static_cast<const uint32_t*>(sym("X86CodeBase"));
+    auto* hi = static_cast<const uint32_t*>(sym("X86CodeEnd"));
+    auto* entry = static_cast<const uint32_t*>(sym("X86EntryPoint"));
     if (!g_mappings || !g_continuations || !lo || !hi || !entry) return false;
 #ifdef IMAGE_NAMED
-    auto* symbols = reinterpret_cast<const X86Symbol*>(GetProcAddress(m, "X86Symbols"));
+    auto* symbols = static_cast<const X86Symbol*>(sym("X86Symbols"));
     if (!symbols) return false;
     hle::ResolveSymbols(symbols);
 #endif
@@ -235,7 +255,11 @@ void x86_trap(X86Context& ctx, uint32_t va, const char* what) {
     LOGE("guest trap at %08X: %s", va, what);
     kernel::LogGuestStack(ctx, 64);
     logx::Flush();
+#ifdef _WIN32
     __debugbreak();
+#else
+    std::raise(SIGTRAP);  // stops in a debugger, ends the process without one
+#endif
     std::abort();
 }
 

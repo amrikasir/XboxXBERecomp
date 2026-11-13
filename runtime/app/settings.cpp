@@ -1,4 +1,5 @@
 // the settings file beside the exe
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -6,6 +7,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <fstream>
@@ -96,7 +98,16 @@ void Save() {
     std::ofstream f(tmp);
     f << Table() << "\n";
     f.close();
+#ifdef _WIN32
     if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+    // rename replaces the old file in one step
+    if (f) {
+        std::error_code ec;
+        std::filesystem::rename(tmp, File(), ec);
+        if (ec) LOGE("settings: cannot replace %s (%s)", File().string().c_str(), ec.message().c_str());
+    }
+#endif
 }
 
 void LogSettings() {
@@ -108,7 +119,15 @@ void LogSettings() {
         if (!line.empty()) LOGR("  %s", line.c_str());
 }
 
+#ifndef _WIN32
+// What only the window backend can tell: the desktop mode of the monitor the window is on, and which monitor that is.
+// The backend (app/main.cpp) defines both; they are weak here so this file stands without one.
+Mode PlatformDesktopMode(void* window) __attribute__((weak));
+uintptr_t PlatformMonitorId(void* window) __attribute__((weak));
+#endif
+
 Mode Desktop() {
+#ifdef _WIN32
     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
@@ -117,6 +136,13 @@ Mode Desktop() {
     if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm))
         return {dm.dmPelsWidth, dm.dmPelsHeight};
     return {uint32_t(GetSystemMetrics(SM_CXSCREEN)), uint32_t(GetSystemMetrics(SM_CYSCREEN))};
+#else
+    if (PlatformDesktopMode) {
+        Mode m = PlatformDesktopMode(Window());
+        if (m.width && m.height) return m;
+    }
+    return {1920, 1080};  // nothing to ask, as before a window exists
+#endif
 }
 
 Mode Output() {
@@ -131,14 +157,22 @@ Mode CachedOutput() {
     struct Key {
         uint32_t width;
         uint32_t height;
+#ifdef _WIN32
         HMONITOR monitor;
+#else
+        uintptr_t monitor;
+#endif
         bool operator==(const Key&) const = default;
     };
     static std::mutex lock;
     static Key key{};
     static Mode mode{};
     const Settings& s = Get();
+#ifdef _WIN32
     Key now{s.width, s.height, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
+#else
+    Key now{s.width, s.height, PlatformMonitorId ? PlatformMonitorId(Window()) : 0};
+#endif
     std::lock_guard<std::mutex> guard(lock);
     if (!(now == key) || !mode.height) {
         key = now;

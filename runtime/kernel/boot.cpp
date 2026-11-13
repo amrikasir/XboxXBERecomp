@@ -6,6 +6,7 @@
 #include "app/app.h"
 #include "kernel/kernel.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,6 +14,18 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <iterator>
+extern char** environ;
+#endif
 #include "xbe/xbe.h"
 
 namespace dispatch {
@@ -165,6 +178,8 @@ const char* ImageExe(std::string xbe_path) {
     return nullptr;
 }
 
+#ifdef _WIN32
+
 std::wstring HandoverEvent(unsigned long process) {
     return L"Local\\" + std::wstring(app::kGame.name) + L"Handover-" + std::to_wstring(process);
 }
@@ -200,6 +215,77 @@ void Relaunch(const char* exe) {
     }
     std::_Exit(0);
 }
+
+#else  // Linux
+
+// The new instance gets the write end of a pipe, its number in this variable (app/handover.cpp reads it). It writes a
+// byte when its first frames are up. When it dies before that, the pipe closes and the wait ends as well, so the one
+// pipe covers both things the Windows version waits on (the event and the process).
+const char* const kHandoverEnv = "RECOMP_HANDOVER_FD";
+
+void Relaunch(const char* exe) {
+    logx::Flush();
+    std::error_code ec;
+    std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (ec) {
+        LOGE("relaunch: cannot find this executable (%s)", ec.message().c_str());
+        std::_Exit(0);
+    }
+    std::string path = (self.parent_path() / exe).string();
+    // the command line keeps its arguments (--instance) behind the new executable
+    std::vector<std::string> args;
+    {
+        std::ifstream f("/proc/self/cmdline", std::ios::binary);
+        std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        for (size_t s = 0; s < all.size();) {
+            size_t e = all.find('\0', s);
+            if (e == std::string::npos) e = all.size();
+            args.push_back(all.substr(s, e - s));
+            s = e + 1;
+        }
+    }
+    if (args.empty()) args.emplace_back();
+    args[0] = path;
+    if (std::find(args.begin(), args.end(), "--relaunched") == args.end()) args.emplace_back("--relaunched");  // no boot splash again
+    std::vector<char*> argv;
+    for (std::string& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    // this process lives on through the handover: the new one binds the same ports
+    xnet::CloseSockets();
+    int fds[2];
+    if (pipe(fds) != 0) {
+        LOGE("relaunch: cannot make the handover pipe (%s)", std::strerror(errno));
+        std::_Exit(0);
+    }
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);  // the write end is the one the new instance inherits
+    std::vector<std::string> env_strings;
+    for (char** e = environ; e && *e; e++)
+        if (std::strncmp(*e, kHandoverEnv, std::strlen(kHandoverEnv)) != 0 || (*e)[std::strlen(kHandoverEnv)] != '=') env_strings.emplace_back(*e);
+    env_strings.push_back(std::string(kHandoverEnv) + "=" + std::to_string(fds[1]));
+    std::vector<char*> envp;
+    for (std::string& e : env_strings) envp.push_back(e.data());
+    envp.push_back(nullptr);
+
+    pid_t pid = 0;
+    int err = posix_spawn(&pid, path.c_str(), nullptr, nullptr, argv.data(), envp.data());
+    close(fds[1]);  // from now on the new instance holds the only write end
+    if (err == 0) {
+        // this window stays up until the new instance shows its first frames, so no gap shows
+        g_relaunching = true;
+        pollfd p{fds[0], POLLIN, 0};
+        int r;
+        do {
+            r = poll(&p, 1, 15000);
+        } while (r < 0 && errno == EINTR);
+    } else {
+        LOGE("relaunch: cannot start %s (%s)", path.c_str(), std::strerror(err));
+    }
+    close(fds[0]);
+    std::_Exit(0);
+}
+
+#endif
 
 void Shutdown(int code) {
     LOGR("Exit (%d)", code);

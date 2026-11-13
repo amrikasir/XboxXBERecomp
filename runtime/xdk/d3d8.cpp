@@ -1,5 +1,6 @@
 // Direct3D 8 (XDK 4831, 5659 and 5849) entry points the title calls, implemented on the host renderer.
 // Resource creation, locking and the XG helpers stay recompiled: they only manage memory.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -7,6 +8,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cstdio>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +36,13 @@ using namespace kernel;
 namespace dispatch {
 bool InCode(uint32_t va);  // cpu/dispatch.cpp
 }
+
+#ifndef _WIN32
+namespace app {
+// a dialog from the window backend (app/main.cpp); weak so a build without one still links
+bool PlatformMessageBox(const wchar_t* title, const wchar_t* text, bool yes_no, bool error) __attribute__((weak));
+}  // namespace app
+#endif
 
 // configs written before the SDK knew the name
 #ifndef SYM_D3DDevice_BeginPush
@@ -298,10 +309,20 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
         if (!g_backend->Init(w, h)) {
             LOGE("d3d: renderer init failed");
             // no owner window: this runs on the title's thread and the window may already be fullscreen over the box
+#ifdef _WIN32
             MessageBoxW(nullptr,
                         L"Direct3D 12 could not be started. Make sure your graphics card supports it and its driver "
                         L"is up to date.",
                         app::kGame.short_title, MB_ICONERROR | MB_TOPMOST);
+#else
+            if (app::PlatformMessageBox)
+                app::PlatformMessageBox(app::kGame.short_title,
+                                        L"The graphics backend could not be started. Make sure your graphics card "
+                                        L"supports it and its driver is up to date.",
+                                        false, true);
+            else
+                std::fprintf(stderr, "The graphics backend could not be started, see the log.\n");
+#endif
             kernel::Shutdown(1);
         }
         g_backend = gpu::CreateThreadedBackend(std::move(g_backend));

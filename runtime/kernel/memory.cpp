@@ -8,8 +8,14 @@
 
 #include "core/log.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace mem {
 
@@ -24,8 +30,14 @@ static bool InPhysical(uint32_t va) {
            (va >= kWriteCombineBase && va < kWriteCombineBase + kPhysicalSize);
 }
 
-bool Init() {
-    const uint64_t size = 1ull << 32;
+static const uint64_t kGuestSize = 1ull << 32;
+
+// Platform layer. ReserveGuestSpace reserves the whole 4 GB guest window with the 64 MB of
+// physical RAM mapped into both of its views, everything else stays inaccessible until committed.
+#ifdef _WIN32
+
+static uint8_t* ReserveGuestSpace() {
+    const uint64_t size = kGuestSize;
     HANDLE ram = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, kPhysicalSize, nullptr);
     // a fixed base keeps crash dumps comparable between runs
     for (uint64_t hint : {0x100000000ull, 0x200000000ull, 0x300000000ull, 0ull}) {
@@ -41,14 +53,95 @@ bool Init() {
             ok = ok && VirtualAlloc(b + c[0], size_t(c[1] - c[0]), MEM_RESERVE, PAGE_NOACCESS) == b + c[0];
         ok = ok && MapViewOfFileEx(ram, FILE_MAP_ALL_ACCESS, 0, 0, kPhysicalSize, b + kContiguousBase) == b + kContiguousBase;
         ok = ok && MapViewOfFileEx(ram, FILE_MAP_ALL_ACCESS, 0, 0, kPhysicalSize, b + kWriteCombineBase) == b + kWriteCombineBase;
-        if (ok) {
-            g_base = b;
-            break;
-        }
+        if (ok) return b;
         for (auto& c : cuts) VirtualFree(b + c[0], 0, MEM_RELEASE);
         UnmapViewOfFile(b + kContiguousBase);
         UnmapViewOfFile(b + kWriteCombineBase);
     }
+    return nullptr;
+}
+
+static bool PlatformCommit(uint32_t first, uint64_t end) {
+    return VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE) != nullptr;
+}
+
+static void PlatformDecommit(uint32_t first, uint64_t end) {
+    VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
+}
+
+#else  // Linux
+
+static uint8_t* ReserveGuestSpace() {
+    const uint64_t size = kGuestSize;
+    // guest pages are 4 KB, a host with bigger pages cannot protect them one by one
+    const long host_page = sysconf(_SC_PAGESIZE);
+    if (host_page > long(kPage)) {
+        LOGE("memory: host page size %ld is larger than the 4 KB guest page", host_page);
+        return nullptr;
+    }
+    // physical RAM lives in an anonymous file so the same pages can be mapped at two addresses
+    int fd = memfd_create("xbox_ram", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, kPhysicalSize) != 0) {
+        LOGE("memory: could not create guest RAM (%s)", std::strerror(errno));
+        if (fd >= 0) close(fd);
+        return nullptr;
+    }
+    uint8_t* found = nullptr;
+    // a fixed base keeps crash dumps comparable between runs
+    for (uint64_t hint : {0x100000000ull, 0x200000000ull, 0x300000000ull, 0ull}) {
+        int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#ifdef MAP_FIXED_NOREPLACE
+        if (hint) flags |= MAP_FIXED_NOREPLACE;
+#endif
+        void* p = mmap(reinterpret_cast<void*>(hint), size_t(size), PROT_NONE, flags, -1, 0);
+        if (p == MAP_FAILED) continue;
+        uint8_t* b = static_cast<uint8_t*>(p);
+        // kernels older than 4.17 take the address as a hint only, so check what we really got
+        if (hint && b != reinterpret_cast<uint8_t*>(hint)) {
+            munmap(b, size_t(size));
+            continue;
+        }
+        // map the same memory into both physical windows, replacing the reserved pages there
+        void* w1 = mmap(b + kContiguousBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+        void* w2 = mmap(b + kWriteCombineBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+        if (w1 != MAP_FAILED && w2 != MAP_FAILED) {
+            found = b;
+            break;
+        }
+        munmap(b, size_t(size));  // takes the windows with it
+    }
+    close(fd);  // the mappings keep the memory alive
+    return found;
+}
+
+// the physical windows are real mappings, committing or decommitting over them would destroy RAM
+static bool TouchesPhysical(uint32_t first, uint64_t end) {
+    return (first < kContiguousBase + kPhysicalSize && end > kContiguousBase) ||
+           (first < kWriteCombineBase + kPhysicalSize && end > kWriteCombineBase);
+}
+
+static bool PlatformCommit(uint32_t first, uint64_t end) {
+    if (TouchesPhysical(first, end)) {
+        LOGE("memory: commit %08X+%X overlaps physical memory", first, uint32_t(end - first));
+        return false;
+    }
+    if (mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE) != 0) {
+        LOGE("memory: mprotect %08X+%X failed (%s)", first, uint32_t(end - first), std::strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+static void PlatformDecommit(uint32_t first, uint64_t end) {
+    if (TouchesPhysical(first, end)) return;
+    // remap fresh inaccessible pages: this drops the contents, so a later commit sees zeros like on NT
+    mmap(g_base + first, size_t(end - first), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+}
+
+#endif
+
+bool Init() {
+    g_base = ReserveGuestSpace();
     if (!g_base) {
         LOGE("memory: could not reserve the 4 GB guest space");
         return false;
@@ -65,7 +158,7 @@ bool Commit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    if (!VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE)) {
+    if (!PlatformCommit(first, end)) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
     }
@@ -78,7 +171,7 @@ void Decommit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
+    PlatformDecommit(first, end);
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
 }
 

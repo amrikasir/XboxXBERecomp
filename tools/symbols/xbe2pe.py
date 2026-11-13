@@ -39,7 +39,7 @@ names = {}
 mapping = root / cfg['xbe']['out'] / 'x86_func_mapping.cpp'
 if mapping.exists():
     for a in re.findall(r'\{0x([0-9A-F]+)u, sub_', mapping.read_text()):
-        names[int(a, 16)] = 'sub_%08X' % int(a, 16)
+        names[int(a, 16)] = f'sub_{int(a, 16):08X}'
 for va, name in cfg['functions'].items():
     names[int(va, 0)] = name.replace('::', '_')
 for name, va in cfg['symbols'].items():

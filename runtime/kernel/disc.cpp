@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,6 +12,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace kernel {
 
@@ -46,11 +52,16 @@ std::string Upper(std::string s) {
 
 Disc::~Disc() {
     if (file_ == -1) return;
+#ifdef _WIN32
     CloseHandle(HANDLE(file_));
+#else
+    close(int(file_));
+#endif
 }
 
 // each read carries its own position, so threads reading at once do not queue on one handle
 uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
+#ifdef _WIN32
     thread_local HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     OVERLAPPED o{};
     o.Offset = DWORD(at);
@@ -60,11 +71,28 @@ uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
     if (!ReadFile(HANDLE(file_), out, len, nullptr, &o) && GetLastError() != ERROR_IO_PENDING) return 0;
     if (!GetOverlappedResult(HANDLE(file_), &o, &got, TRUE)) return 0;
     return got;
+#else
+    // pread takes the position itself and leaves the file offset alone, so it is safe from any thread at once.
+    // It may return less than asked for, so go on until the count is full or the file ends.
+    uint8_t* p = static_cast<uint8_t*>(out);
+    uint32_t done = 0;
+    while (done < len) {
+        ssize_t n = pread(int(file_), p + done, len - done, off_t(at + done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += uint32_t(n);
+    }
+    return done;
+#endif
 }
 
 bool Disc::Open(const std::filesystem::path& path, std::string& error) {
     path_ = path;
+#ifdef _WIN32
     file_ = intptr_t(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+#else
+    file_ = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
     if (file_ == -1) {
         error = "cannot open the file";
         return false;
