@@ -156,7 +156,9 @@ function(add_xbe_image target xbe config partitions game_dir)
 	set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON
                        ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
 	target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-                            ${XBE_SDK_DIR}/runtime ${GEN})
+                            ${XBE_SDK_DIR}/runtime ${GEN}
+                            ${imgui_SOURCE_DIR}
+                            ${imgui_SOURCE_DIR}/backends)
 	target_compile_options(${target} PRIVATE -fno-strict-aliasing)
 	target_compile_definitions(${target} PRIVATE UNICODE _UNICODE
                             _CRT_SECURE_NO_WARNINGS)

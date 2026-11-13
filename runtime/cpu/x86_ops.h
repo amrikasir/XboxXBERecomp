@@ -24,12 +24,21 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
 // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
 #ifdef X86_GAME_CODE
+#ifdef _WIN32
 #define X86_HOST_API __declspec(dllimport)
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))
 // the DLL links without a C runtime: the two symbols clang expects from one
 extern "C" __attribute__((used)) inline int _fltused = 0;
 #pragma comment(linker, "/alternatename:??_7type_info@@6B@=_fltused")  // catch clauses only compare type names
+#else
+// The shared object takes the host's libc and imports the runtime from the executable when it is loaded. A name the
+// executable also defines (an override) resolves to the executable's, which comes first in the lookup; this weak
+// definition serves when there is none.
+#define X86_HOST_API __attribute__((visibility("default")))
+#define X86_HOST_EXPORT __attribute__((visibility("default")))
+#define X86_WEAK_FUNC(name, impl) extern "C" void name(X86Context& __restrict ctx, uint8_t* base) __attribute__((weak, alias(#impl)));
+#endif
 #elif defined(_WIN32)
 #define X86_HOST_API __declspec(dllexport)
 #define X86_HOST_EXPORT __declspec(dllexport)
