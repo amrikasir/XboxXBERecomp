@@ -12,6 +12,10 @@ struct Pad {
 };
 
 void Init();  // window thread, before boot; the game code window starts it earlier
+// Linux: SDL's video events and the pads' share one queue, which only the window thread may pump. Called once, then the
+// window loop passes each event (an SDL_Event) to HandleEvent and the pad reads leave the queue alone.
+void PumpedElsewhere();
+void HandleEvent(const void* sdl_event);
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
 // the controller on that port, then GameInfo::pad
 Pad Poll(int port);

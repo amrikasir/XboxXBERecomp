@@ -18,6 +18,7 @@ namespace {
 // a controller takes the lowest free port when it is plugged in and keeps it until it is unplugged
 std::mutex g_lock;
 bool g_sdl = false;
+bool g_pumped_elsewhere = false;  // the window loop owns SDL's event queue (PumpedElsewhere)
 SDL_Gamepad* g_pads[4] = {};
 
 void AddPad(SDL_JoystickID id) {
@@ -43,7 +44,7 @@ void RemovePad(SDL_JoystickID id) {
 void UpdatePads() {
     static uint64_t last = 0;
     uint64_t now = SDL_GetTicks();
-    if (!g_sdl || now == last) return;
+    if (!g_sdl || g_pumped_elsewhere || now == last) return;
     last = now;
     SDL_PumpEvents();
     SDL_Event e;
@@ -78,6 +79,20 @@ void Init() {
         for (int i = 0; i < count; i++) AddPad(ids[i]);
         SDL_free(ids);
     }
+}
+
+void PumpedElsewhere() {
+    std::lock_guard lock(g_lock);
+    g_pumped_elsewhere = true;
+}
+
+void HandleEvent(const void* event) {
+    const SDL_Event& e = *static_cast<const SDL_Event*>(event);
+    if (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED) return;
+    std::lock_guard lock(g_lock);
+    if (!g_sdl) return;
+    if (e.type == SDL_EVENT_GAMEPAD_ADDED) AddPad(e.gdevice.which);
+    else RemovePad(e.gdevice.which);
 }
 
 Pad Poll(int port) {

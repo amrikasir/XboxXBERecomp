@@ -58,7 +58,7 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
 // loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
 bool PrepareGameCode(const GameFiles& game);
 int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
-void* Window();  // HWND
+void* Window();  // HWND, an SDL_Window* on Linux
 // boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
 bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
 void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window
@@ -94,8 +94,13 @@ struct GameInfo {
     void (*init)();                // after the settings load, before the window and boot
     void (*loaded)();              // image in memory, before its entry runs
     void (*window)(void* hwnd);    // the game window is up, before boot
+#ifdef _WIN32
     // window thread, each message after ImGui's; true returns result instead of the host's handling
     bool (*message)(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
+#else
+    // window thread, each SDL event (an SDL_Event) after ImGui's; true keeps the host from handling it
+    bool (*message)(void* window, const void* event);
+#endif
     void (*ui)(double fps);        // each frame inside the ImGui frame, UiLock held
     void (*pad)(int port, input::Pad& pad);  // a polled pad before the game gets it
     void (*rumble)(int port, uint16_t& left, uint16_t& right);
