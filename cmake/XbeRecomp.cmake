@@ -61,7 +61,7 @@ add_custom_target(compiler_files ALL COMMAND ${CMAKE_COMMAND} -E make_directory
                   ${XBE_COMPILER_DIR}/config ${XBE_COMPILER_DIR}/include/cpu
                   ${XBE_COMPILER_DIR}/include/freestanding COMMAND
                   ${CMAKE_COMMAND} -E copy_if_different
-                  ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe
+                  ${XBE_LLVM_BIN}/clang ${XBE_LLVM_BIN}/lld
                   ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR}
                   COMMAND ${CMAKE_COMMAND} -E copy_if_different
                   ${XBE_GAME_CONFIGS} ${XBE_COMPILER_DIR}/config COMMAND
@@ -131,10 +131,8 @@ function(add_xbe_image target xbe config partitions game_dir)
 	add_custom_command(OUTPUT ${GEN}/codegen.stamp BYPRODUCTS ${GEN_SOURCES}
                     ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h
                     ${GEN}/hook_exports.h ${GEN}/exports.def ${GEN}/imports.def
-                    ${GEN}/code.lib COMMAND xbe_recomp config/${config} --xdk
-                    ${XBE_SDK_DIR}/xdk COMMAND ${XBE_LLVM_BIN}/lld-link.exe
-                    /lib /machine:x64 /def:${GEN}/imports.def
-                    /out:${GEN}/code.lib COMMAND ${CMAKE_COMMAND} -E touch
+                    ${GEN}/codegen.stamp COMMAND xbe_recomp config/${config} --xdk
+                    ${XBE_SDK_DIR}/xdk COMMAND ${CMAKE_COMMAND} -E touch
                     ${GEN}/codegen.stamp DEPENDS xbe_recomp ${configs}
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe} WORKING_DIRECTORY
                     ${CMAKE_CURRENT_SOURCE_DIR} COMMENT "Recompiling ${xbe}"
@@ -150,7 +148,7 @@ function(add_xbe_image target xbe config partitions game_dir)
 	set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
 	file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT
       "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
-	add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES}
+	add_executable(${target} ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES}
                 ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
 	add_dependencies(${target} recompile_${target} compiler_files)
 	# the import library of what the executable exports
@@ -159,17 +157,12 @@ function(add_xbe_image target xbe config partitions game_dir)
                        ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
 	target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
                             ${XBE_SDK_DIR}/runtime ${GEN})
-	target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
 	target_compile_options(${target} PRIVATE -fno-strict-aliasing)
 	target_compile_definitions(${target} PRIVATE UNICODE _UNICODE
                             _CRT_SECURE_NO_WARNINGS)
 	target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus
-                       $<LINK_ONLY:SDL3::SDL3-static> d3d12 dxgi dxguid
-                       d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm
-                       dwmapi ws2_32)
-	target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
-	target_link_options(${target} PRIVATE -fuse-ld=lld -g
-                     -Wl,/delayload:${target}.dll)
+                   $<LINK_ONLY:SDL3::SDL3-static>)
+	target_link_options(${target} PRIVATE -fuse-ld=lld -g)
 
 	# without a C runtime: the executable passes on what the code calls
 	add_library(${target}_code SHARED ${GEN_SOURCES})
@@ -182,12 +175,9 @@ function(add_xbe_image target xbe config partitions game_dir)
 	target_include_directories(${target}_code SYSTEM PRIVATE
                             ${XBE_SDK_DIR}/runtime/cpu/freestanding)
 	target_compile_definitions(${target}_code PRIVATE X86_GAME_CODE)
-	target_compile_options(${target}_code PRIVATE -fms-compatibility-version=19.40
-                        -O2 -fno-strict-aliasing -nostdinc -nostdinc++ -w)
+	target_compile_options(${target}_code PRIVATE -O2 -fno-strict-aliasing -nostdinc -nostdinc++ -w)
 	target_link_libraries(${target}_code PRIVATE ${target})
-	target_link_options(${target}_code PRIVATE -fuse-ld=lld
-                     -Wl,/noentry,/nodefaultlib,/opt:noicf
-                     -Wl,/def:${GEN}/exports.def)
+	target_link_options(${target}_code PRIVATE -fuse-ld=lld)
 	# a stamp from an earlier build on the executable's first
 	# start would outrank this DLL
 	add_custom_command(TARGET ${target}_code POST_BUILD COMMAND ${CMAKE_COMMAND}
