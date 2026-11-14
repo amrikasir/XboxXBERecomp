@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <cstring>
 
+#ifdef _WIN32
 #include <dxgiformat.h>
+#else
+#include "gpu/dxgi_format.h"
+#endif
 
 #include "core/log.h"
 #include "kernel/kernel.h"
