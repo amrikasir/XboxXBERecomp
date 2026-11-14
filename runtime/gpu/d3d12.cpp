@@ -718,6 +718,20 @@ private:
     ComPtr<ID3D12DescriptorHeap> rtv_heap_;
     ComPtr<ID3D12DescriptorHeap> dsv_heap_;
     ComPtr<ID3D12DescriptorHeap> ui_heap_;
+    // ImGui 1.92+ allocates one SRV per texture (fonts, atlas pages), so the UI heap is a small free-list pool.
+    static constexpr uint32_t kUiDescCount = 64;
+    uint32_t ui_inc_ = 0;
+    std::vector<uint32_t> ui_free_;
+    void UiDescAlloc(D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+        uint32_t i = ui_free_.back();
+        ui_free_.pop_back();
+        *cpu = Cpu(ui_heap_.Get(), i, ui_inc_);
+        *gpu = ui_heap_->GetGPUDescriptorHandleForHeapStart();
+        gpu->ptr += static_cast<UINT64>(i) * ui_inc_;
+    }
+    void UiDescFree(D3D12_CPU_DESCRIPTOR_HANDLE cpu) {
+        ui_free_.push_back(static_cast<uint32_t>((cpu.ptr - ui_heap_->GetCPUDescriptorHandleForHeapStart().ptr) / ui_inc_));
+    }
     uint32_t srv_inc_ = 0;
     uint32_t smp_inc_ = 0;
     uint32_t rtv_inc_ = 0;
@@ -821,8 +835,22 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     if (!CreateRootSignature()) return false;
     CreateFrames();
     CreateGammaLut();
-    ImGui_ImplDX12_Init(dev_.Get(), kFrames, DXGI_FORMAT_B8G8R8A8_UNORM, ui_heap_.Get(),
-                        ui_heap_->GetCPUDescriptorHandleForHeapStart(), ui_heap_->GetGPUDescriptorHandleForHeapStart());
+    ImGui_ImplDX12_InitInfo ii;
+    ii.Device = dev_.Get();
+    ii.CommandQueue = queue_.Get();
+    ii.NumFramesInFlight = kFrames;
+    ii.RTVFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+    ii.UserData = this;
+    ii.SrvDescriptorHeap = ui_heap_.Get();
+    ii.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu,
+                                 D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+        static_cast<D3D12Backend*>(info->UserData)->UiDescAlloc(cpu, gpu);
+    };
+    ii.SrvDescriptorFreeFn = [](ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE cpu,
+                                D3D12_GPU_DESCRIPTOR_HANDLE) {
+        static_cast<D3D12Backend*>(info->UserData)->UiDescFree(cpu);
+    };
+    ImGui_ImplDX12_Init(&ii);
     LoadSettings();
     Begin();
     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
@@ -905,7 +933,8 @@ void D3D12Backend::CreateHeaps() {
     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
     rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvCount + kFrames, false, rtv_heap_);
     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
-    CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true, ui_heap_);
+    ui_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kUiDescCount, true, ui_heap_);
+    for (uint32_t i = kUiDescCount; i-- > 0;) ui_free_.push_back(i);
     for (uint32_t i = kRtvCount; i-- > 0;) free_rtv_.push_back(i);
     for (uint32_t i = kDsvCount; i-- > 0;) free_dsv_.push_back(i);
 }

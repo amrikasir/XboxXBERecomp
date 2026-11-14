@@ -18,7 +18,7 @@ FetchContent_Declare(tomlplusplus GIT_REPOSITORY
                      https://github.com/marzer/tomlplusplus.git GIT_TAG v3.4.0
                      GIT_SHALLOW TRUE)
 FetchContent_Declare(imgui GIT_REPOSITORY
-										https://github.com/ocornut/imgui.git GIT_TAG v1.91.0
+										https://github.com/ocornut/imgui.git GIT_TAG v1.93.0
 										GIT_SHALLOW TRUE)
 # SDL3 for controllers, static so it links into the exe
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
